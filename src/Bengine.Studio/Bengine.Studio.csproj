@@ -14,7 +14,7 @@
     <RootNamespace>Bengine.Studio</RootNamespace>
     <ApplicationIcon>..\..\deploy\studio\bengine-studio.ico</ApplicationIcon>
     <Product>Bengine Data Studio</Product>
-    <Description>Database explorer for PostgreSQL, MySQL, SQL Server, and SQLite.</Description>
+    <Description>Database explorer for PostgreSQL, MySQL, SQL Server, SQLite, Oracle, and MongoDB.</Description>
     <Version>0.0.0</Version>
   </PropertyGroup>
 

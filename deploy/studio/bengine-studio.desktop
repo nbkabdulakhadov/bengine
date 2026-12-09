@@ -2,10 +2,10 @@
 Type=Application
 Name=Bengine Data Studio
 GenericName=Database Explorer
-Comment=Browse and edit PostgreSQL, MySQL, SQL Server, and SQLite databases
+Comment=Browse and edit PostgreSQL, MySQL, SQL Server, SQLite, Oracle, and MongoDB databases
 Exec=bengine-studio %U
 Icon=bengine-studio
 Terminal=false
 Categories=Development;Database;
-Keywords=database;sql;postgresql;mysql;sqlite;sqlserver;pgadmin;
+Keywords=database;sql;postgresql;mysql;sqlite;sqlserver;oracle;mongodb;pgadmin;
 StartupWMClass=bengine-studio
