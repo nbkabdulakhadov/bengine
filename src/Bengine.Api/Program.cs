@@ -1,11 +1,14 @@
 using System.Text.Json;
 using Bengine.Enums;
+using Bengine.Flows;
 using Bengine.Generators;
+using Bengine.Generators.Api;
 using Bengine.Generators.Languages;
 using Bengine.Generators.Migrations;
 using Bengine.Generators.Sql;
 using Bengine.Models;
 using Bengine.Parsing;
+using Bengine.Running;
 using Bengine.Serialization;
 using Bengine.Validation;
 
@@ -25,8 +28,11 @@ builder.Services.AddCors(options =>
             .AllowAnyHeader()
             .AllowAnyMethod()));
 
+builder.Services.AddSingleton<RunManager>();
+
 var app = builder.Build();
 app.UseCors(DevCors);
+app.Lifetime.ApplicationStopping.Register(() => app.Services.GetRequiredService<RunManager>().StopAll());
 
 // --- Metadata endpoints ---
 app.MapGet("/api/providers", () => Enum.GetNames<DatabaseProvider>());
@@ -131,8 +137,115 @@ app.MapPost("/api/import/sql", (ImportSqlRequest request) =>
     });
 });
 
+// --- Flows: CRUD templates, generated APIs, and runs of them. ---
+app.MapGet("/api/targets", () => ApiGenerators.All.Select(g => new
+{
+    language = g.Language.ToString(),
+    framework = g.Framework.ToString(),
+    tool = g.Tool,
+    available = ProjectRunner.IsAvailable(g.Tool),
+    providers = g.Providers.Select(p => p.ToString()),
+}));
+
+// The CRUD flows of one table of the posted schema, in schema.json form.
+app.MapPost("/api/flows/crud/{table}", async (string table, string? schema, HttpRequest request) =>
+    await RunAsync(request, document =>
+    {
+        var target = document.Tables.FirstOrDefault(t =>
+            string.Equals(t.Name, table, StringComparison.OrdinalIgnoreCase)
+            && (schema is null || string.Equals(t.Schema, schema, StringComparison.OrdinalIgnoreCase)));
+        return target is null
+            ? Results.NotFound(new { error = $"The schema has no table '{table}'." })
+            : Results.Text(JsonSerializer.Serialize(new { flows = CrudFlows.For(target) }, SchemaSerializer.Options), "application/json");
+    }));
+
+// The generated API as a zip.
+app.MapPost("/api/generate/api/{language}/{provider}", async (string language, string provider, HttpRequest request) =>
+{
+    if (Target(language, provider) is not ({ } generator, var database))
+    {
+        return Results.BadRequest(new { error = $"Unknown language '{language}' or database '{provider}'." });
+    }
+
+    return await RunAsync(request, schema =>
+    {
+        var validation = ApiGenerators.Validate(schema, generator, database);
+        if (!validation.IsValid)
+        {
+            return Results.BadRequest(new { error = "The schema cannot be generated.", validation.Messages });
+        }
+
+        var project = generator.Generate(schema, database);
+        return Results.File(ProjectRunner.Zip(project), "application/zip", $"{project.Name}-{generator.Language.ToString().ToLowerInvariant()}.zip");
+    });
+});
+
+// Starts the generated API: { "schema": {…}, "database": { host, port, name, user, password } } (the database for all but SQLite).
+app.MapPost("/api/runs/{language}/{provider}", async (string language, string provider, HttpRequest request, RunManager runs) =>
+{
+    if (Target(language, provider) is not ({ } generator, var database))
+    {
+        return Results.BadRequest(new { error = $"Unknown language '{language}' or database '{provider}'." });
+    }
+
+    DatabaseSchema schema;
+    RunDatabase? connection;
+    try
+    {
+        using var body = await JsonDocument.ParseAsync(request.Body);
+        if (!body.RootElement.TryGetProperty("schema", out var document))
+        {
+            return Results.BadRequest(new { error = "The body needs the schema in 'schema'." });
+        }
+
+        schema = SchemaSerializer.FromJson(document.GetRawText());
+        connection = body.RootElement.TryGetProperty("database", out var settings) && settings.ValueKind == JsonValueKind.Object
+            ? settings.Deserialize<RunDatabase>(JsonSerializerOptions.Web)
+            : null;
+    }
+    catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
+    {
+        return Results.BadRequest(new { error = $"Invalid request: {ex.Message}" });
+    }
+
+    var validation = ApiGenerators.Validate(schema, generator, database);
+    if (!validation.IsValid)
+    {
+        return Results.BadRequest(new { error = "The schema cannot be generated.", validation.Messages });
+    }
+
+    if (!ProjectRunner.IsAvailable(generator.Tool))
+    {
+        return Results.BadRequest(new { error = $"Running a {generator.Language} API needs '{generator.Tool}', which is not installed where Bengine.Api runs." });
+    }
+
+    var run = await runs.StartAsync(generator.Generate(schema, database), connection);
+    return Results.Json(run.Snapshot(0), statusCode: 202);
+});
+
+app.MapGet("/api/runs/{id}", (string id, int? from, RunManager runs) =>
+    runs.Find(id) is { } run ? Results.Json(run.Snapshot(from ?? 0)) : Results.NotFound(new { error = "No such run." }));
+
+app.MapDelete("/api/runs/{id}", async (string id, RunManager runs) =>
+{
+    if (runs.Find(id) is not { } run)
+    {
+        return Results.NotFound(new { error = "No such run." });
+    }
+
+    await run.StopAsync();
+    return Results.Json(run.Snapshot(int.MaxValue));
+});
+
 app.Run();
 return;
+
+static (IApiGenerator? Generator, DatabaseProvider Provider) Target(string language, string provider) =>
+    Enum.TryParse<Language>(language, ignoreCase: true, out var lang)
+    && Enum.TryParse<DatabaseProvider>(provider, ignoreCase: true, out var database)
+    && ApiGenerators.For(lang) is { } generator
+        ? (generator, database)
+        : (null, default);
 
 // --- helpers ---
 static async Task<IResult> RunAsync(HttpRequest request, Func<DatabaseSchema, IResult> generate)

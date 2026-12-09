@@ -1,6 +1,8 @@
 import type {
   ColumnDto,
   ColumnTypeDto,
+  FlowDto,
+  FlowStepDto,
   ForeignKeyDto,
   IndexDto,
   PrimaryKeyDto,
@@ -23,6 +25,8 @@ import {
   newColumn,
   type DesignerSnapshot,
   type EditorColumn,
+  type EditorFlow,
+  type EditorFlowStep,
   type EditorForeignKey,
   type EditorIndex,
   type EditorSequence,
@@ -101,7 +105,99 @@ export function toSchemaDocument(state: DesignerSnapshot): SchemaDocument {
   if (state.triggers.length > 0) {
     doc.triggers = state.triggers.map(toTriggerDto);
   }
+  const flows = (state.flows ?? [])
+    .filter((flow) => tableName.has(flow.tableId))
+    .map((flow) => toFlowDto(flow, resolveCol, tableName.get(flow.tableId)!, tableSchema.get(flow.tableId)));
+  if (flows.length > 0) {
+    doc.flows = flows;
+  }
   return doc;
+}
+
+function toFlowDto(
+  flow: EditorFlow,
+  resolveCol: (id: string) => string,
+  table: string,
+  schema: string | undefined,
+): FlowDto {
+  const dto: FlowDto = {
+    name: flow.name,
+    table,
+    trigger: { method: flow.method, route: flow.route },
+    steps: flow.steps.map((step) => toFlowStepDto(step, resolveCol)),
+  };
+  if (schema) {
+    dto.tableSchema = schema;
+  }
+  if (flow.comment) {
+    dto.comment = flow.comment;
+  }
+  return dto;
+}
+
+function toFlowStepDto(step: EditorFlowStep, resolveCol: (id: string) => string): FlowStepDto {
+  const dto: FlowStepDto = { kind: step.kind };
+  if (step.fieldIds.length > 0) {
+    dto.fields = step.fieldIds.map(resolveCol);
+  }
+  if (step.match.length > 0) {
+    dto.match = step.match.map((m) => ({ column: resolveCol(m.columnId), value: { source: m.source, name: m.name } }));
+  }
+  if (step.filterIds.length > 0) {
+    dto.filters = step.filterIds.map(resolveCol);
+  }
+  if (step.sortIds.length > 0) {
+    dto.sorts = step.sortIds.map(resolveCol);
+  }
+  if (step.pageSize != null) {
+    dto.pageSize = step.pageSize;
+  }
+  if (step.status != null) {
+    dto.status = step.status;
+  }
+  return dto;
+}
+
+/**
+ * Turns flows of schema.json (or of the backend's CRUD template) into editor flows,
+ * resolving table and column names to the ids in `tables`. A flow whose table is
+ * not there is dropped, and so is a column reference that matches no column.
+ */
+export function flowsFromDtos(dtos: FlowDto[], tables: EditorTable[]): EditorFlow[] {
+  const uid = (): string => crypto.randomUUID();
+  const flows: EditorFlow[] = [];
+  for (const dto of dtos) {
+    const table =
+      tables.find((t) => t.name === dto.table && (dto.tableSchema == null || (t.schema ?? '') === dto.tableSchema)) ??
+      tables.find((t) => t.name === dto.table);
+    if (!table) {
+      continue;
+    }
+    const columnId = (name: string) => table.columns.find((c) => c.name === name)?.id;
+    const ids = (names?: string[]) => (names ?? []).map(columnId).filter((id): id is string => id != null);
+    flows.push({
+      id: uid(),
+      name: dto.name,
+      tableId: table.id,
+      method: dto.trigger.method,
+      route: dto.trigger.route,
+      comment: dto.comment,
+      steps: dto.steps.map((step) => ({
+        id: uid(),
+        kind: step.kind,
+        fieldIds: ids(step.fields),
+        filterIds: ids(step.filters),
+        sortIds: ids(step.sorts),
+        match: (step.match ?? []).flatMap((m) => {
+          const id = columnId(m.column);
+          return id ? [{ id: uid(), columnId: id, source: m.value.source, name: m.value.name }] : [];
+        }),
+        pageSize: step.pageSize ?? undefined,
+        status: step.status ?? undefined,
+      })),
+    });
+  }
+  return flows;
 }
 
 function toColumnDto(column: EditorColumn): ColumnDto {
@@ -391,5 +487,7 @@ export function fromSchemaDocument(doc: SchemaDocument): DesignerSnapshot {
     body: t.body,
   }));
 
-  return { schemaName: doc.name, tables, foreignKeys, views, sequences, triggers };
+  const flows = flowsFromDtos(doc.flows ?? [], tables);
+
+  return { schemaName: doc.name, tables, foreignKeys, views, sequences, triggers, flows };
 }

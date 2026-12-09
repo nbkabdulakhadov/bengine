@@ -5,7 +5,10 @@ import type {
   ColumnValidationDto,
   DbDataType,
   DefaultValueKind,
+  FlowStepKind,
+  FlowValueSource,
   GeneratedKind,
+  HttpVerb,
   IndexMethod,
   IndexType,
   ReferentialAction,
@@ -115,6 +118,37 @@ export interface EditorTrigger {
   body: string;
 }
 
+/** A condition of a step: the column equals a value of the request. */
+export interface EditorFlowMatch {
+  id: string;
+  columnId: string;
+  source: FlowValueSource;
+  name: string;
+}
+
+/** A step of a flow; which members apply depends on its kind (see FlowStepDto). */
+export interface EditorFlowStep {
+  id: string;
+  kind: FlowStepKind;
+  fieldIds: string[];
+  match: EditorFlowMatch[];
+  filterIds: string[];
+  sortIds: string[];
+  pageSize?: number;
+  status?: number;
+}
+
+/** A flow of business logic on one table. Table and columns are held by id, so renames carry over. */
+export interface EditorFlow {
+  id: string;
+  name: string;
+  tableId: string;
+  method: HttpVerb;
+  route: string;
+  steps: EditorFlowStep[];
+  comment?: string;
+}
+
 export interface DesignerSnapshot {
   schemaName: string;
   tables: EditorTable[];
@@ -122,6 +156,7 @@ export interface DesignerSnapshot {
   views: EditorView[];
   sequences: EditorSequence[];
   triggers: EditorTrigger[];
+  flows: EditorFlow[];
 }
 
 export interface DesignerState extends DesignerSnapshot {
@@ -163,6 +198,15 @@ export interface DesignerState extends DesignerSnapshot {
   updateTrigger: (id: string, patch: Partial<EditorTrigger>) => void;
   removeTrigger: (id: string) => void;
 
+  addFlow: (tableId: string) => void;
+  addFlows: (flows: EditorFlow[]) => void;
+  updateFlow: (id: string, patch: Partial<EditorFlow>) => void;
+  removeFlow: (id: string) => void;
+  addFlowStep: (flowId: string, kind: FlowStepKind) => void;
+  updateFlowStep: (flowId: string, stepId: string, patch: Partial<EditorFlowStep>) => void;
+  removeFlowStep: (flowId: string, stepId: string) => void;
+  moveFlowStep: (flowId: string, stepId: string, offset: -1 | 1) => void;
+
   replaceAll: (snapshot: DesignerSnapshot) => void;
 }
 
@@ -183,6 +227,17 @@ export const newColumn = (name = 'column', dataType: DbDataType = 'Integer'): Ed
   validation: { kind: 'None' },
 });
 
+export const newFlowStep = (kind: FlowStepKind): EditorFlowStep => ({
+  id: uid(),
+  kind,
+  fieldIds: [],
+  match: [],
+  filterIds: [],
+  sortIds: [],
+  pageSize: kind === 'List' ? 50 : undefined,
+  status: kind === 'Return' ? 200 : undefined,
+});
+
 const patchIn = <T extends { id: string }>(list: T[], id: string, patch: Partial<T>): T[] =>
   list.map((item) => (item.id === id ? { ...item, ...patch } : item));
 
@@ -193,6 +248,7 @@ export const useDesigner = create<DesignerState>((set, get) => ({
   views: [],
   sequences: [],
   triggers: [],
+  flows: [],
   selectedTableId: null,
 
   setSchemaName: (name) => set({ schemaName: name }),
@@ -221,6 +277,7 @@ export const useDesigner = create<DesignerState>((set, get) => ({
     set((s) => ({
       tables: s.tables.filter((t) => t.id !== id),
       foreignKeys: s.foreignKeys.filter((fk) => fk.fromTable !== id && fk.toTable !== id),
+      flows: s.flows.filter((f) => f.tableId !== id),
       selectedTableId: s.selectedTableId === id ? null : s.selectedTableId,
     })),
 
@@ -262,6 +319,16 @@ export const useDesigner = create<DesignerState>((set, get) => ({
           columnPairs: fk.columnPairs.filter((p) => p.from !== columnId && p.to !== columnId),
         }))
         .filter((fk) => fk.columnPairs.length > 0),
+      flows: s.flows.map((f) => ({
+        ...f,
+        steps: f.steps.map((step) => ({
+          ...step,
+          fieldIds: step.fieldIds.filter((cid) => cid !== columnId),
+          filterIds: step.filterIds.filter((cid) => cid !== columnId),
+          sortIds: step.sortIds.filter((cid) => cid !== columnId),
+          match: step.match.filter((m) => m.columnId !== columnId),
+        })),
+      })),
     })),
 
   addIndex: (tableId) =>
@@ -399,5 +466,69 @@ export const useDesigner = create<DesignerState>((set, get) => ({
 
   removeTrigger: (id) => set((s) => ({ triggers: s.triggers.filter((t) => t.id !== id) })),
 
-  replaceAll: (snapshot) => set({ ...snapshot, selectedTableId: null }),
+  addFlow: (tableId) =>
+    set((s) => {
+      const table = s.tables.find((t) => t.id === tableId);
+      const taken = new Set(s.flows.map((f) => f.name));
+      let name = `${table?.name ?? 'table'}.flow`;
+      for (let i = 2; taken.has(name); i++) {
+        name = `${table?.name ?? 'table'}.flow${i}`;
+      }
+      const flow: EditorFlow = {
+        id: uid(),
+        name,
+        tableId,
+        method: 'Get',
+        route: `/${table?.name ?? 'table'}/${name.split('.').pop()}`,
+        steps: [newFlowStep('List'), newFlowStep('Return')],
+      };
+      return { flows: [...s.flows, flow] };
+    }),
+
+  addFlows: (flows) => set((s) => ({ flows: [...s.flows, ...flows] })),
+
+  updateFlow: (id, patch) => set((s) => ({ flows: patchIn(s.flows, id, patch) })),
+
+  removeFlow: (id) => set((s) => ({ flows: s.flows.filter((f) => f.id !== id) })),
+
+  addFlowStep: (flowId, kind) =>
+    set((s) => ({
+      flows: s.flows.map((f) => {
+        if (f.id !== flowId) {
+          return f;
+        }
+        // A new step goes before the closing Return, which stays last.
+        const at = f.steps.length > 0 && f.steps[f.steps.length - 1].kind === 'Return' && kind !== 'Return'
+          ? f.steps.length - 1
+          : f.steps.length;
+        return { ...f, steps: [...f.steps.slice(0, at), newFlowStep(kind), ...f.steps.slice(at)] };
+      }),
+    })),
+
+  updateFlowStep: (flowId, stepId, patch) =>
+    set((s) => ({
+      flows: s.flows.map((f) => (f.id === flowId ? { ...f, steps: patchIn(f.steps, stepId, patch) } : f)),
+    })),
+
+  removeFlowStep: (flowId, stepId) =>
+    set((s) => ({
+      flows: s.flows.map((f) => (f.id === flowId ? { ...f, steps: f.steps.filter((x) => x.id !== stepId) } : f)),
+    })),
+
+  moveFlowStep: (flowId, stepId, offset) =>
+    set((s) => ({
+      flows: s.flows.map((f) => {
+        const from = f.steps.findIndex((x) => x.id === stepId);
+        const to = from + offset;
+        if (f.id !== flowId || from < 0 || to < 0 || to >= f.steps.length) {
+          return f;
+        }
+        const steps = [...f.steps];
+        [steps[from], steps[to]] = [steps[to], steps[from]];
+        return { ...f, steps };
+      }),
+    })),
+
+  // Snapshots saved before flows existed have none.
+  replaceAll: (snapshot) => set({ ...snapshot, flows: snapshot.flows ?? [], selectedTableId: null }),
 }));

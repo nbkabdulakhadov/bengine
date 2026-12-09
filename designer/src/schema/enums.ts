@@ -1,5 +1,8 @@
 import type {
   Charset,
+  FlowStepKind,
+  FlowValueSource,
+  HttpVerb,
   Collation,
   DbDataType,
   DefaultValueKind,
@@ -98,6 +101,15 @@ export const TRIGGER_EVENTS: TriggerEvent[] = ['Insert', 'Update', 'Delete', 'Tr
 export const TRIGGER_SCOPES: TriggerScope[] = ['Row', 'Statement'];
 
 export const SEQUENCE_DATA_TYPES: DbDataType[] = ['SmallInt', 'Integer', 'BigInt'];
+
+export const HTTP_VERBS: HttpVerb[] = ['Get', 'Post', 'Put', 'Patch', 'Delete'];
+
+export const FLOW_STEP_KINDS: FlowStepKind[] = ['Validate', 'List', 'Find', 'Insert', 'Update', 'Delete', 'Return'];
+
+export const FLOW_VALUE_SOURCES: FlowValueSource[] = ['Route', 'Query', 'Body'];
+
+/** The steps that do something with the table; a flow has exactly one of them. */
+export const FLOW_DATA_STEPS = new Set<FlowStepKind>(['List', 'Find', 'Insert', 'Update', 'Delete']);
 
 // --- Capability helpers (mirror of Bengine metadata, for enabling UI inputs) ---
 

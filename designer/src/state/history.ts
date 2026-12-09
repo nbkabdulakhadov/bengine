@@ -17,6 +17,7 @@ const snapshotOf = (state: DesignerState | DesignerSnapshot): DesignerSnapshot =
     views: state.views,
     sequences: state.sequences,
     triggers: state.triggers,
+    flows: state.flows ?? [],
   });
 
 // The schema.json projection is the identity used for history: layout moves and

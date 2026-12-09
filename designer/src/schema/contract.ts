@@ -225,11 +225,60 @@ export interface TriggerDto {
   body: string;
 }
 
+// --- Flows: the business logic, each a trigger and the steps it runs on a table ---
+
+export type HttpVerb = 'Get' | 'Post' | 'Put' | 'Patch' | 'Delete';
+
+export type FlowStepKind = 'Validate' | 'List' | 'Find' | 'Insert' | 'Update' | 'Delete' | 'Return';
+
+export type FlowValueSource = 'Route' | 'Query' | 'Body';
+
+export interface FlowValueDto {
+  source: FlowValueSource;
+  name: string;
+}
+
+export interface FlowMatchDto {
+  column: string;
+  value: FlowValueDto;
+}
+
+export interface FlowStepDto {
+  kind: FlowStepKind;
+  /** Validate, Insert, Update: the columns taken from the body field of the same name. */
+  fields?: string[];
+  /** Find, Update, Delete: the conditions the row meets (all of them). */
+  match?: FlowMatchDto[];
+  /** List: the columns the query string may filter on. */
+  filters?: string[];
+  /** List: the columns ?sort= may name. */
+  sorts?: string[];
+  /** List: the page size when the request gives none. */
+  pageSize?: number;
+  /** Return: the HTTP status. */
+  status?: number;
+}
+
+export interface FlowTriggerDto {
+  method: HttpVerb;
+  route: string;
+}
+
+export interface FlowDto {
+  name: string;
+  table: string;
+  tableSchema?: string;
+  trigger: FlowTriggerDto;
+  steps: FlowStepDto[];
+  comment?: string;
+}
+
 export interface SchemaDocument {
   name: string;
   tables: TableDto[];
   views?: ViewDto[];
   sequences?: SequenceDto[];
   triggers?: TriggerDto[];
+  flows?: FlowDto[];
   comment?: string;
 }

@@ -57,6 +57,7 @@ public sealed class DatabaseValidator : IValidator<DatabaseSchema>
             }
         }
 
+        messages.AddRange(new FlowValidator().Validate(target, provider).Messages);
         return ValidationResult.From(messages);
     }
 

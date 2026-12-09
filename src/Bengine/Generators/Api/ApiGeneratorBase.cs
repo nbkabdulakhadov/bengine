@@ -1,0 +1,144 @@
+namespace Bengine.Generators.Api;
+
+using System.Text;
+using Bengine.Enums;
+using Bengine.Models;
+
+/// <summary>
+/// What every API generator shares: it checks the schema, plans it for the
+/// database in the language's placeholder style, and adds the README. A language
+/// writes the code, and says how to prepare and start it.
+/// </summary>
+public abstract class ApiGeneratorBase : IApiGenerator
+{
+    /// <summary>The environment variables every generated API reads, with what each one means.</summary>
+    public static readonly IReadOnlyList<(string Name, string Meaning)> EnvironmentVariables =
+    [
+        ("HOST", "the address to listen on (default 127.0.0.1)"),
+        ("PORT", "the port to listen on (default 8080)"),
+        ("DB_PATH", "SQLite: the database file (default app.db)"),
+        ("DB_HOST", "the database server (default localhost)"),
+        ("DB_PORT", "the database server's port (default: the database's own)"),
+        ("DB_NAME", "the database (Oracle: the service name)"),
+        ("DB_USER", "the user to sign in as"),
+        ("DB_PASSWORD", "the user's password"),
+        ("DB_INIT", "0 to never create the schema; otherwise it is created when its first table is missing"),
+    ];
+
+    /// <inheritdoc />
+    public abstract Language Language { get; }
+
+    /// <inheritdoc />
+    public abstract ApiFramework Framework { get; }
+
+    /// <inheritdoc />
+    public abstract string Tool { get; }
+
+    /// <inheritdoc />
+    public abstract IReadOnlyList<DatabaseProvider> Providers { get; }
+
+    /// <inheritdoc />
+    public ApiProject Generate(DatabaseSchema schema, DatabaseProvider provider)
+    {
+        if (ApiGenerators.Validate(schema, this, provider) is { IsValid: false } result)
+        {
+            throw new InvalidOperationException(
+                "The schema cannot be generated: " + string.Join(" ", result.Errors.Select(e => $"{e.Path}: {e.Message}")));
+        }
+
+        var plan = ApiPlanner.Plan(schema, provider, PlaceholdersFor(provider));
+        var name = ProjectName(schema.Name);
+        var setup = Setup(plan, name);
+        var start = Start(plan, name);
+        var files = Render(plan, name).ToList();
+        files.Add(new ProjectFile { Path = "README.md", Content = Readme(plan, setup, start) });
+        files.Add(new ProjectFile { Path = "schema.sql", Content = string.Join(";" + "\n\n", plan.SchemaStatements) + (plan.SchemaStatements.Count > 0 ? ";\n" : string.Empty) });
+
+        return new ApiProject
+        {
+            Name = name,
+            Language = Language,
+            Framework = Framework,
+            Provider = provider,
+            Files = files,
+            Setup = setup,
+            Start = start,
+        };
+    }
+
+    /// <summary>Gets how the language's driver for a database writes parameters.</summary>
+    /// <param name="provider">The database.</param>
+    /// <returns>The placeholder style.</returns>
+    protected abstract PlaceholderStyle PlaceholdersFor(DatabaseProvider provider);
+
+    /// <summary>Writes the project's code.</summary>
+    /// <param name="plan">The plan.</param>
+    /// <param name="name">The project's name (<c>shop-api</c>).</param>
+    /// <returns>The files, without the README and <c>schema.sql</c>.</returns>
+    protected abstract IEnumerable<ProjectFile> Render(ApiPlan plan, string name);
+
+    /// <summary>Gets the commands that prepare the project.</summary>
+    /// <param name="plan">The plan.</param>
+    /// <param name="name">The project's name.</param>
+    /// <returns>The commands.</returns>
+    protected abstract IReadOnlyList<ProjectCommand> Setup(ApiPlan plan, string name);
+
+    /// <summary>Gets the command that starts the API.</summary>
+    /// <param name="plan">The plan.</param>
+    /// <param name="name">The project's name.</param>
+    /// <returns>The command.</returns>
+    protected abstract ProjectCommand Start(ApiPlan plan, string name);
+
+    /// <summary>Makes a folder name of a schema's name: lower-case words joined by <c>-</c>, ending in <c>-api</c>.</summary>
+    /// <param name="schema">The schema's name.</param>
+    /// <returns>The name.</returns>
+    public static string ProjectName(string schema)
+    {
+        var words = new string([.. schema.Select(c => char.IsAsciiLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-')])
+            .Split('-', StringSplitOptions.RemoveEmptyEntries);
+        var name = string.Join('-', words);
+        if (name.Length == 0 || char.IsAsciiDigit(name[0]))
+        {
+            name = "app" + (name.Length == 0 ? string.Empty : "-" + name);
+        }
+
+        return name.EndsWith("-api", StringComparison.Ordinal) ? name : name + "-api";
+    }
+
+    private string Readme(ApiPlan plan, IReadOnlyList<ProjectCommand> setup, ProjectCommand start)
+    {
+        var text = new StringBuilder();
+        text.AppendLine($"# {plan.Name} API").AppendLine();
+        text.AppendLine($"Generated by Bengine from the schema `{plan.Name}`: {Language} with {Framework}, on {plan.Provider}.");
+        text.AppendLine("The schema is the source: change it and generate again rather than editing this code.").AppendLine();
+        text.AppendLine("## Run").AppendLine().AppendLine("```sh");
+        foreach (var command in setup)
+        {
+            text.AppendLine(command.ToString().Replace("{port}", "8080").Replace("{host}", "127.0.0.1"));
+        }
+
+        text.AppendLine(start.ToString().Replace("{port}", "8080").Replace("{host}", "127.0.0.1"));
+        text.AppendLine("```").AppendLine();
+        text.AppendLine("Settings come from the environment:").AppendLine();
+        foreach (var (variable, meaning) in EnvironmentVariables)
+        {
+            text.AppendLine($"- `{variable}`: {meaning}");
+        }
+
+        text.AppendLine().AppendLine("## Endpoints").AppendLine();
+        text.AppendLine("| Method | Route | Flow | Status |").AppendLine("| --- | --- | --- | --- |");
+        text.AppendLine("| GET | `/health` | — | 200 |");
+        foreach (var endpoint in plan.Endpoints)
+        {
+            text.AppendLine($"| {endpoint.Method.ToString().ToUpperInvariant()} | `{endpoint.Route}` | {endpoint.Flow.Name} | {endpoint.Status} |");
+        }
+
+        text.AppendLine().AppendLine("## Contract").AppendLine();
+        text.AppendLine("- A row is a JSON object keyed by the column names.");
+        text.AppendLine("- An insert or update writes the fields the body has: a field it lacks keeps its default (insert) or its value (update); `null` writes NULL.");
+        text.AppendLine("- A list answers `{\"items\": [...], \"page\": 1, \"pageSize\": 50, \"hasMore\": false}`. It takes `page`, `pageSize` (at most 1000), `sort` (a column, `-column` for descending), and its filter columns as `column=value`.");
+        text.AppendLine("- Dates are `YYYY-MM-DD`, times `HH:MM:SS`, timestamps ISO 8601, binary values base64, and JSON columns any JSON value.");
+        text.AppendLine("- Errors answer `{\"error\": \"...\"}`, with `\"errors\": {\"column\": [\"...\"]}` for an invalid request (400); 404 when no row matches, 409 when the database refuses a change (a duplicate, a missing reference).");
+        return text.ToString();
+    }
+}

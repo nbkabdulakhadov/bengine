@@ -1,9 +1,15 @@
 # Bengine
 
-A provider-independent **database schema AST** framework in C# — not an ORM. A
-schema is modelled as a strictly-typed, immutable tree and rendered to SQL DDL
-(PostgreSQL, SQL Server, MySQL, SQLite, Oracle) and language models (C#, Go, Rust,
-TypeScript, Python, PHP) through a metadata-driven mapping and generation layer.
+**Bengine — Backend Engine** — builds backends from a schema (schema-driven
+development). The schema is the heart of a project: its tables and its
+**flows** (the business logic), from which a complete, runnable API is generated
+in C#, Go, Rust, TypeScript, Python, or PHP.
+
+At its core is a provider-independent **database schema AST** in C# — not an
+ORM. A schema is modelled as a strictly-typed, immutable tree and rendered to SQL
+DDL (PostgreSQL, SQL Server, MySQL, SQLite, Oracle) and language models (C#, Go,
+Rust, TypeScript, Python, PHP) through a metadata-driven mapping and generation
+layer.
 
 ## Layout
 
@@ -32,6 +38,57 @@ AST and auto-detecting the source dialect (PostgreSQL, SQL Server, MySQL,
 SQLite, Oracle — including the DDL that `DBMS_METADATA` and SQL Developer
 write). The API exposes this at `POST /api/import/sql`, and the designer's
 **Import SQL** button feeds pasted DDL straight onto the canvas.
+
+## Flows: from the schema to a running API
+
+The schema's `flows` section is the business logic. A flow is a trigger — an
+HTTP method and a route such as `/users/{id}` — and the steps it runs on one
+table: `Validate` the body against the columns (required values, types,
+lengths, and each column's validation rules), then exactly one of `List`,
+`Find`, `Insert`, `Update`, `Delete`, then `Return` with a status.
+
+```json
+"flows": [{
+  "name": "users.create",
+  "table": "users",
+  "trigger": { "method": "Post", "route": "/users" },
+  "steps": [
+    { "kind": "Validate", "fields": ["email", "age"] },
+    { "kind": "Insert", "fields": ["email", "age"] },
+    { "kind": "Return", "status": 201 }
+  ]
+}]
+```
+
+Flows are made in the designer's **Flow** tab: **CRUD yaratish** adds a table's
+list, get, create, update, and delete flows (`Bengine.Flows.CrudFlows`), which
+can then be edited step by step. `FlowValidator` checks them with the rest of
+the schema.
+
+From the flows, Bengine generates a complete API project in a language and for
+a database: `ApiPlanner` resolves the flows into the SQL each endpoint runs, and
+one generator per language writes the code. The designer's **Run** tab builds
+and starts it (or downloads it as a zip); `Bengine.Running.ProjectRunner` does
+the same in code.
+
+| Language | Framework | Databases |
+| --- | --- | --- |
+| C# | ASP.NET Core minimal API, ADO.NET | PostgreSQL, SQL Server, MySQL, SQLite, Oracle |
+| Go | `net/http` (Go 1.25+), `database/sql` | PostgreSQL, SQL Server, MySQL, SQLite, Oracle |
+| Rust | axum, sqlx | PostgreSQL, MySQL, SQLite |
+| TypeScript | Express on Node.js 22.16+ | PostgreSQL, SQL Server, MySQL, SQLite, Oracle |
+| Python | FastAPI on Python 3.11+ | PostgreSQL, SQL Server, MySQL, SQLite, Oracle |
+| PHP | plain PHP 8.2+ with PDO | PostgreSQL, SQL Server, MySQL, SQLite |
+
+Every generated API keeps the same contract, so a client works with any of
+them: rows are JSON objects keyed by column names; an insert or update writes
+the fields the body has; a list takes `page`, `pageSize`, `sort` (`-column`
+descending), and `column=value` filters and answers `{items, page, pageSize,
+hasMore}`; errors answer `{"error": …}` — 400 with per-field `errors` for an
+invalid request, 404 when no row matches, 409 when the database refuses a
+change. The API reads its database from `DB_HOST`, `DB_PORT`, `DB_NAME`,
+`DB_USER`, `DB_PASSWORD` (or `DB_PATH` for SQLite), creates the schema on first
+start unless `DB_INIT=0`, and answers `GET /health`.
 
 ## Database Explorer (live databases)
 
@@ -271,6 +328,12 @@ Running the workflow manually builds the packages as artifacts without
 releasing. The packages are unsigned, so Windows SmartScreen and macOS Gatekeeper
 warn on first launch. Icons and packaging scripts live in `deploy/studio`
 (`make-icons.py` regenerates the icons; `package-linux.sh` also runs locally).
+
+The generated-API tests run the C# API always; `BENGINE_TEST_API=all` (or a
+list such as `go,python`) adds the other languages when their tool is installed.
+Each language's API is run on SQLite against the shared contract and built for
+the other databases. Point `TMPDIR` at a disk folder if `/tmp` is a small RAM
+disk: a Rust build needs a few hundred megabytes.
 
 Live-database tests run when `BENGINE_TEST_PG`, `BENGINE_TEST_MYSQL`,
 `BENGINE_TEST_MARIADB`, or `BENGINE_TEST_MSSQL` is set to
